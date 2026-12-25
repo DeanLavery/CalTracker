@@ -370,17 +370,66 @@
     try { const v = JSON.parse(localStorage.getItem(key)); return (v && typeof v === 'object') ? v : fallback; }
     catch { return fallback; }
   }
-  let logs = load(KEYS.logs, {});          // { 'YYYY-MM-DD': [entry, ...] }
-  let foods = load(KEYS.foods, {});        // { barcode: food }
+  // ---- Compact storage format ----
+  // In memory, entries keep the full shape ({ id, date, name, grams, per100: { kj, kcal, protein, carbs, fat }, ... }).
+  // On disk, log entries use short keys, skip empty fields and the date (it's the day key), round to 2 decimals,
+  // and drop kcal when it is just kJ / 4.184 (it is worked out again on load). Old full-format data still loads.
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const num = (x) => typeof x === 'number' && isFinite(x);
+  function packPer100(p, o) {
+    if (!p) return o;
+    if (num(p.kj)) o.e = r2(p.kj);
+    if (num(p.kcal) && !(num(p.kj) && Math.abs(p.kcal - p.kj / KJ_PER_KCAL) < 0.05)) o.k = r2(p.kcal);
+    if (num(p.protein)) o.p = r2(p.protein);
+    if (num(p.carbs)) o.c = r2(p.carbs);
+    if (num(p.fat)) o.f = r2(p.fat);
+    return o;
+  }
+  function unpackPer100(o) {
+    const g = (k) => num(o[k]) ? o[k] : null;
+    return completeEnergy({ kj: g('e'), kcal: g('k'), protein: g('p'), carbs: g('c'), fat: g('f') });
+  }
+  function packEntry(e) {
+    const o = { i: e.id, n: e.name, g: e.grams };
+    if (e.barcode) o.b = e.barcode;
+    if (e.brand) o.r = e.brand;
+    if (e.addedAt) o.t = e.addedAt;
+    return packPer100(e.per100, o);
+  }
+  function unpackEntry(o, date) {
+    if (o.per100) return { ...o, date: o.date || date, per100: completeEnergy(o.per100) }; // old format
+    return { id: o.i, date, barcode: o.b || '', name: o.n || '', brand: o.r || '', grams: o.g, per100: unpackPer100(o), addedAt: o.t || 0 };
+  }
+  const mapDays = (src, fn) => { const out = {}; for (const d in src) if (Array.isArray(src[d])) out[d] = src[d].map(x => fn(x, d)); return out; };
+  // Saved foods keep their shape; only per100 (and recipe ingredient lists) are slimmed.
+  function slimPer100(p) { const o = packPer100(p, {}); return { kj: o.e ?? null, ...(o.k != null ? { kcal: o.k } : {}), protein: o.p ?? null, carbs: o.c ?? null, fat: o.f ?? null }; }
+  function mapFoods(src, fn) {
+    const out = {};
+    for (const key in src) {
+      const f = src[key];
+      if (!f || typeof f !== 'object') continue;
+      const nf = { ...f, per100: f.per100 ? fn(f.per100) : f.per100 };
+      if (f.recipe && Array.isArray(f.recipe.items)) nf.recipe = { ...f.recipe, items: f.recipe.items.map(it => ({ ...it, per100: it.per100 ? fn(it.per100) : it.per100 })) };
+      out[key] = nf;
+    }
+    return out;
+  }
+  const expandLogs = (raw) => mapDays(raw, unpackEntry);
+  const expandFoods = (raw) => mapFoods(raw, completeEnergy);
+
+  let logs = expandLogs(load(KEYS.logs, {}));     // { 'YYYY-MM-DD': [entry, ...] }
+  let foods = expandFoods(load(KEYS.foods, {}));  // { barcode or ingredient key: food }
   let settings = { ...DEFAULT_SETTINGS, ...load(KEYS.settings, {}) };
   let weights = load(KEYS.weights, {});    // { 'YYYY-MM-DD': kg }
   // One-time switch to kcal for data saved while kJ was the default.
   if (!settings.kcalDefault) { settings.unit = 'kcal'; settings.kcalDefault = true; persist('settings'); }
+  // Rewrite older full-format data in the compact format once.
+  if (!settings.compactV1) { persist('logs'); persist('foods'); settings.compactV1 = true; persist('settings'); }
 
   function persist(which) {
     try {
-      if (!which || which === 'logs') localStorage.setItem(KEYS.logs, JSON.stringify(logs));
-      if (!which || which === 'foods') localStorage.setItem(KEYS.foods, JSON.stringify(foods));
+      if (!which || which === 'logs') localStorage.setItem(KEYS.logs, JSON.stringify(mapDays(logs, packEntry)));
+      if (!which || which === 'foods') localStorage.setItem(KEYS.foods, JSON.stringify(mapFoods(foods, slimPer100)));
       if (!which || which === 'settings') localStorage.setItem(KEYS.settings, JSON.stringify(settings));
       if (!which || which === 'weights') localStorage.setItem(KEYS.weights, JSON.stringify(weights));
     } catch (e) {
@@ -3029,7 +3078,7 @@
       const days = Object.keys(data.logs).length, nFoods = Object.keys(data.foods).length;
       const newWeights = isObj(data.weights) ? data.weights : {};
       if (!confirm(`Import backup with ${days} day(s) of logs and ${nFoods} saved food(s) and ${Object.keys(newWeights).length} weight entries?\nThis replaces all current data in this browser.`)) return;
-      logs = data.logs; foods = data.foods; weights = newWeights;
+      logs = expandLogs(data.logs); foods = expandFoods(data.foods); weights = newWeights;
       settings = { ...DEFAULT_SETTINGS, ...(isObj(data.settings) ? data.settings : {}) };
       persist();
       setStatus('Backup imported.');
@@ -3042,7 +3091,7 @@
   // Re-render when the day rolls over or another tab changes data.
   window.addEventListener('storage', (e) => {
     if (!Object.values(KEYS).includes(e.key)) return;
-    logs = load(KEYS.logs, {}); foods = load(KEYS.foods, {}); weights = load(KEYS.weights, {}); settings = { ...DEFAULT_SETTINGS, ...load(KEYS.settings, {}) };
+    logs = expandLogs(load(KEYS.logs, {})); foods = expandFoods(load(KEYS.foods, {})); weights = load(KEYS.weights, {}); settings = { ...DEFAULT_SETTINGS, ...load(KEYS.settings, {}) };
     render();
   });
 
