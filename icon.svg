@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Full-bleed square: phones apply their own rounded mask. Artwork stays inside the central safe zone. -->
+  <rect width="512" height="512" fill="#0f766e"/>
+  <!-- progress ring: track + 75% arc -->
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="44"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#ffffff" stroke-width="44" stroke-linecap="round"
+          stroke-dasharray="707 943" transform="rotate(-90 256 256)"/>
+  <!-- fork and knife -->
+  <g fill="#ffffff">
+    <!-- fork -->
+    <rect x="204" y="170" width="10" height="64" rx="5"/>
+    <rect x="224" y="170" width="10" height="64" rx="5"/>
+    <rect x="244" y="170" width="10" height="64" rx="5"/>
+    <path d="M204 226 h50 v8 a25 25 0 0 1 -17 23.7 V338 a8 8 0 0 1 -16 0 V257.7 A25 25 0 0 1 204 234 z"/>
+    <!-- knife -->
+    <path d="M300 170 c-22 10 -30 44 -30 80 v14 h14 v74 a8 8 0 0 0 16 0 z"/>
+  </g>
+</svg>
